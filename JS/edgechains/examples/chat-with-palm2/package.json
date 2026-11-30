@@ -1,0 +1,21 @@
+{
+    "name": "chat-with-palm2",
+    "version": "1.0.0",
+    "description": "EdgeChains example: chat with Palm2 (Gemini) using prompts loaded from jsonnet",
+    "main": "index.js",
+    "type": "module",
+    "keywords": [],
+    "author": "",
+    "scripts": {
+        "start": "tsc && node ./dist/index.js"
+    },
+    "license": "ISC",
+    "dependencies": {
+        "@arakoodev/edgechains.js": "file:../../arakoodev",
+        "@arakoodev/jsonnet": "^0.24.0"
+    },
+    "devDependencies": {
+        "@types/node": "^22.7.4",
+        "typescript": "^5.7.0"
+    }
+}

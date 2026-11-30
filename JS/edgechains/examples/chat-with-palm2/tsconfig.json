@@ -1,0 +1,14 @@
+{
+    "compilerOptions": {
+        "target": "ES2020",
+        "module": "ESNext",
+        "moduleResolution": "node",
+        "esModuleInterop": true,
+        "outDir": "dist",
+        "rootDir": ".",
+        "skipLibCheck": true,
+        "strict": false,
+        "resolveJsonModule": true
+    },
+    "include": ["index.ts", "src/**/*.cts", "src/**/*.ts"]
+}
