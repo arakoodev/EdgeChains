@@ -7,6 +7,39 @@ import {
 } from "@aws-sdk/client-comprehend";
 import { ComprehendRedactedEndpoint } from "./redactedEndpoint.js";
 
+/**
+ * Maximum size of a single `DetectPiiEntities` request, in UTF-8 bytes.
+ * The synchronous Comprehend APIs reject larger texts, so longer input
+ * is split into chunks of at most this size (see `splitIntoChunks`).
+ */
+export const MAX_DETECT_PII_TEXT_BYTES = 5000;
+
+/** UTF-8 byte length of a single Unicode code point. */
+function utf8ByteLength(codePoint: number): number {
+  if (codePoint < 0x80) return 1;
+  if (codePoint < 0x800) return 2;
+  if (codePoint < 0x10000) return 3;
+  return 4;
+}
+
+function isWhitespace(codePoint: number): boolean {
+  return (
+    codePoint === 0x20 || // space
+    codePoint === 0x09 || // tab
+    codePoint === 0x0a || // line feed
+    codePoint === 0x0d || // carriage return
+    codePoint === 0x0b || // vertical tab
+    codePoint === 0x0c || // form feed
+    codePoint === 0xa0 // no-break space
+  );
+}
+
+interface TextChunk {
+  text: string;
+  /** Index of the chunk's first character within the full text. */
+  startOffset: number;
+}
+
 interface AwsComprehendConstructionOptions {
   region?: string;
   accessKeyId?: string;
@@ -65,6 +98,12 @@ export type { PiiEntity, PiiEntityType };
  * located with `DetectPiiEntities` and the matching spans of the original
  * text are then replaced locally, so the sensitive values never leave
  * this process.
+ *
+ * Texts larger than Comprehend's 5,000-byte synchronous limit are split
+ * into byte-safe chunks (preferring whitespace boundaries, never cutting
+ * a multi-byte UTF-8 character) and the detected entity offsets are
+ * mapped back to positions in the full text, so callers always see
+ * offsets that index into the string they passed in.
  */
 export class AwsComprehend {
   client: ComprehendClient;
@@ -106,13 +145,122 @@ export class AwsComprehend {
     text: string,
     detectOptions: DetectPiiOptions = {},
   ): Promise<PiiEntity[]> {
-    const response = await this.client.send(
-      new DetectPiiEntitiesCommand({
-        Text: text,
-        LanguageCode: detectOptions.languageCode || "en",
-      }),
+    const entities: PiiEntity[] = [];
+    for (const chunk of this.splitIntoChunks(text)) {
+      const response = await this.client.send(
+        new DetectPiiEntitiesCommand({
+          Text: chunk.text,
+          LanguageCode: detectOptions.languageCode || "en",
+        }),
+      );
+      for (const entity of response.Entities || []) {
+        if (
+          chunk.startOffset === 0 ||
+          entity.BeginOffset === undefined ||
+          entity.EndOffset === undefined
+        ) {
+          entities.push(entity);
+        } else {
+          // Remap the chunk-local offsets to the full text.
+          entities.push({
+            ...entity,
+            BeginOffset: entity.BeginOffset + chunk.startOffset,
+            EndOffset: entity.EndOffset + chunk.startOffset,
+          });
+        }
+      }
+    }
+    return entities;
+  }
+
+  /**
+   * Split a text into chunks of at most MAX_DETECT_PII_TEXT_BYTES UTF-8
+   * bytes each. The chunks partition the text exactly (their concatenation
+   * is the original string); boundaries prefer the last whitespace seen
+   * inside the current chunk and never fall inside a multi-byte UTF-8
+   * character, so no character is ever corrupted by a split.
+   */
+  private splitIntoChunks(text: string): TextChunk[] {
+    if (text.length === 0) {
+      return [{ text, startOffset: 0 }];
+    }
+    const chunks: TextChunk[] = [];
+    let start = 0;
+    while (start < text.length) {
+      const end = this.chunkEndIndex(text, start);
+      chunks.push({ text: text.slice(start, end), startOffset: start });
+      start = end;
+    }
+    return chunks;
+  }
+
+  /**
+   * Index just past the longest prefix of `text.slice(start)` that fits
+   * within the byte limit, backing off to the last whitespace boundary
+   * inside that prefix when there is one. Always advances by at least
+   * one full character.
+   */
+  private chunkEndIndex(text: string, start: number): number {
+    let bytes = 0;
+    let end = start;
+    let lastBreak = -1;
+    while (end < text.length) {
+      const codePoint = text.codePointAt(end) as number;
+      const charBytes = utf8ByteLength(codePoint);
+      if (bytes + charBytes > MAX_DETECT_PII_TEXT_BYTES) {
+        break;
+      }
+      bytes += charBytes;
+      end += codePoint > 0xffff ? 2 : 1;
+      if (isWhitespace(codePoint)) {
+        lastBreak = end;
+      }
+    }
+    if (end >= text.length) {
+      return text.length;
+    }
+    if (lastBreak > start) {
+      return lastBreak;
+    }
+    if (end > start) {
+      return end;
+    }
+    // Defensive: a single character always fits the limit, so this is
+    // unreachable, but never return `start` itself (that would loop).
+    const first = text.codePointAt(start) as number;
+    return start + (first > 0xffff ? 2 : 1);
+  }
+
+  /**
+   * Merge entities whose spans overlap into a single span covering their
+   * union. Comprehend can report overlapping entities (e.g. an ADDRESS
+   * containing a NAME); replacing overlapping spans one by one would
+   * corrupt the text, because each replacement shifts the offsets of the
+   * spans that follow it. The merged span keeps the type and score of
+   * its highest-confidence constituent.
+   */
+  private mergeOverlappingEntities(entities: PiiEntity[]): PiiEntity[] {
+    const sorted = [...entities].sort(
+      (a, b) =>
+        (a.BeginOffset || 0) - (b.BeginOffset || 0) ||
+        (b.EndOffset || 0) - (a.EndOffset || 0),
     );
-    return response.Entities || [];
+    const merged: PiiEntity[] = [];
+    for (const entity of sorted) {
+      const last = merged[merged.length - 1];
+      if (last && (entity.BeginOffset || 0) < (last.EndOffset || 0)) {
+        if ((entity.EndOffset || 0) > (last.EndOffset || 0)) {
+          last.EndOffset = entity.EndOffset;
+        }
+        if ((entity.Score || 0) > (last.Score || 0)) {
+          last.Type = entity.Type;
+          last.Score = entity.Score;
+        }
+      } else {
+        merged.push({ ...entity });
+      }
+    }
+    return merged;
   }
 
   async redactPii(
@@ -120,7 +268,7 @@ export class AwsComprehend {
     redactOptions: RedactPiiOptions = {},
   ): Promise<RedactPiiReturnOptions> {
     const detected = await this.detectPiiEntities(text, redactOptions);
-    const entities = detected.filter((entity) => {
+    const filtered = detected.filter((entity) => {
       if (
         redactOptions.entityTypes &&
         entity.Type &&
@@ -137,8 +285,11 @@ export class AwsComprehend {
       return entity.BeginOffset !== undefined && entity.EndOffset !== undefined;
     });
 
-    // Replace spans from the end of the text backwards so that the
-    // offsets of the remaining entities stay valid while editing.
+    // Merge overlapping spans first: replacing them one by one would
+    // corrupt the output, as each edit invalidates the next span's
+    // offsets. The merged spans are disjoint, so replacing them from
+    // the end of the text backwards keeps every remaining offset valid.
+    const entities = this.mergeOverlappingEntities(filtered);
     const sorted = [...entities].sort(
       (a, b) => (b.BeginOffset || 0) - (a.BeginOffset || 0),
     );

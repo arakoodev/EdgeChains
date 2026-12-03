@@ -43,6 +43,51 @@ function comprehendReturning(entities: any[]) {
   return new AwsComprehend({ region: "us-east-1" });
 }
 
+function detectSubstring(
+  chunkText: string,
+  needle: string,
+  type: string,
+  score = 0.99,
+) {
+  const entities: any[] = [];
+  let from = 0;
+  for (;;) {
+    const idx = chunkText.indexOf(needle, from);
+    if (idx === -1) {
+      return entities;
+    }
+    entities.push({
+      Type: type,
+      Score: score,
+      BeginOffset: idx,
+      EndOffset: idx + needle.length,
+    });
+    from = idx + needle.length;
+  }
+}
+
+function comprehendWithFakeService(detect: (chunkText: string) => any[]) {
+  // A fake that behaves like the real service: it rejects any request
+  // whose text exceeds Comprehend's 5,000 UTF-8 byte limit, and detects
+  // whatever `detect` finds in the chunk it was given (with chunk-local
+  // offsets, like the real service).
+  mockSend.mockImplementation(async (command: any) => {
+    const chunkText: string = command.input.Text;
+    if (Buffer.byteLength(chunkText, "utf8") > 5000) {
+      throw new Error(
+        "TextSizeLimitExceededException: Input text size exceeds limit. " +
+          `MaxBytes [5000], ActualBytes [${Buffer.byteLength(chunkText, "utf8")}]`,
+      );
+    }
+    return { Entities: detect(chunkText) };
+  });
+  return new AwsComprehend({ region: "us-east-1" });
+}
+
+function sentChunkTexts(): string[] {
+  return mockSend.mock.calls.map((call) => call[0].input.Text);
+}
+
 describe("AwsComprehend", () => {
   beforeEach(() => {
     mockSend.mockReset();
@@ -126,6 +171,159 @@ describe("AwsComprehend", () => {
       expect(redacted[1]).toEqual(messages[1]);
       // original messages are not mutated
       expect(messages[0].content).toBe(text);
+    });
+  });
+
+  describe("long texts (chunking)", () => {
+    const email = "jane@example.com";
+    // 27 bytes per repetition * 250 = 6,750 bytes: over the limit.
+    const filler = "lorem ipsum dolor sit amet ".repeat(250);
+    const longText = filler + "contact " + email + " today";
+
+    test("sends a text of exactly 5,000 bytes in a single request", async () => {
+      const exact = "a".repeat(5000);
+      const comprehend = comprehendWithFakeService(() => []);
+      await comprehend.detectPiiEntities(exact);
+      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(sentChunkTexts()).toEqual([exact]);
+    });
+
+    test("splits a text of 5,001 bytes into two requests", async () => {
+      const over = "a".repeat(5001);
+      const comprehend = comprehendWithFakeService(() => []);
+      await comprehend.detectPiiEntities(over);
+      expect(mockSend).toHaveBeenCalledTimes(2);
+      expect(sentChunkTexts().join("")).toBe(over);
+    });
+
+    test("chunks long texts and remaps entity offsets to the full text", async () => {
+      const comprehend = comprehendWithFakeService((chunk) =>
+        detectSubstring(chunk, email, "EMAIL"),
+      );
+      const entities = await comprehend.detectPiiEntities(longText);
+
+      // The fake service throws on any request over 5,000 bytes, so
+      // reaching this point already proves every chunk respected the
+      // limit; the chunks must also partition the original text exactly.
+      expect(mockSend.mock.calls.length).toBeGreaterThan(1);
+      expect(sentChunkTexts().join("")).toBe(longText);
+      for (const chunk of sentChunkTexts()) {
+        expect(Buffer.byteLength(chunk, "utf8")).toBeLessThanOrEqual(5000);
+      }
+
+      const begin = longText.indexOf(email);
+      expect(entities).toEqual([
+        {
+          Type: "EMAIL",
+          Score: 0.99,
+          BeginOffset: begin,
+          EndOffset: begin + email.length,
+        },
+      ]);
+      expect(
+        longText.slice(entities[0].BeginOffset, entities[0].EndOffset),
+      ).toBe(email);
+    });
+
+    test("never splits a multi-byte UTF-8 character across chunks", async () => {
+      // Each rocket is 4 UTF-8 bytes (a surrogate pair in UTF-16);
+      // 2,000 of them are 8,000 bytes, well over the limit.
+      const emojiText = "🚀".repeat(2000) + " " + email;
+      const comprehend = comprehendWithFakeService((chunk) =>
+        detectSubstring(chunk, email, "EMAIL"),
+      );
+      const entities = await comprehend.detectPiiEntities(emojiText);
+
+      const chunks = sentChunkTexts();
+      expect(chunks.length).toBeGreaterThan(1);
+      // No character was lost, duplicated or corrupted by a split.
+      expect(chunks.join("")).toBe(emojiText);
+      for (const chunk of chunks) {
+        expect(Buffer.byteLength(chunk, "utf8")).toBeLessThanOrEqual(5000);
+        expect(chunk.isWellFormed()).toBe(true);
+      }
+
+      const begin = emojiText.indexOf(email);
+      expect(entities).toEqual([
+        {
+          Type: "EMAIL",
+          Score: 0.99,
+          BeginOffset: begin,
+          EndOffset: begin + email.length,
+        },
+      ]);
+    });
+
+    test("redactPii redacts PII found in a later chunk", async () => {
+      const comprehend = comprehendWithFakeService((chunk) =>
+        detectSubstring(chunk, email, "EMAIL"),
+      );
+      const { redactedText, entities } = await comprehend.redactPii(longText);
+      expect(redactedText).toBe(filler + "contact [EMAIL] today");
+      expect(entities).toHaveLength(1);
+    });
+
+    test("redactMessages redacts long message contents", async () => {
+      const comprehend = comprehendWithFakeService((chunk) =>
+        detectSubstring(chunk, email, "EMAIL"),
+      );
+      const [redacted] = await comprehend.redactMessages([
+        { role: "user", content: longText },
+      ] as any);
+      expect(redacted.content).toBe(filler + "contact [EMAIL] today");
+    });
+  });
+
+  describe("overlapping entities", () => {
+    test("merges a nested entity into its containing span", async () => {
+      // Comprehend can report overlapping spans, e.g. a NAME inside an
+      // ADDRESS. Replacing both spans naively corrupts the text.
+      const overlapText = "John Doe lives in Springfield";
+      mockSend.mockImplementation(async () => ({
+        Entities: [
+          { Type: "ADDRESS", Score: 0.9, BeginOffset: 0, EndOffset: 29 },
+          { Type: "NAME", Score: 0.99, BeginOffset: 0, EndOffset: 8 },
+        ],
+      }));
+      const comprehend = new AwsComprehend({ region: "us-east-1" });
+      const { redactedText, entities } =
+        await comprehend.redactPii(overlapText);
+      expect(redactedText).toBe("[NAME]");
+      expect(entities).toEqual([
+        { Type: "NAME", Score: 0.99, BeginOffset: 0, EndOffset: 29 },
+      ]);
+    });
+
+    test("merges partially overlapping spans into their union", async () => {
+      const overlapText = "alpha beta gamma delta";
+      mockSend.mockImplementation(async () => ({
+        Entities: [
+          { Type: "NAME", Score: 0.9, BeginOffset: 6, EndOffset: 16 },
+          { Type: "ADDRESS", Score: 0.8, BeginOffset: 11, EndOffset: 22 },
+        ],
+      }));
+      const comprehend = new AwsComprehend({ region: "us-east-1" });
+      const { redactedText, entities } =
+        await comprehend.redactPii(overlapText);
+      expect(redactedText).toBe("alpha [NAME]");
+      expect(entities).toEqual([
+        { Type: "NAME", Score: 0.9, BeginOffset: 6, EndOffset: 22 },
+      ]);
+    });
+
+    test("keeps adjacent (touching) entities separate", async () => {
+      mockSend.mockImplementation(async () => ({
+        Entities: [
+          { Type: "NAME", Score: 0.99, BeginOffset: 0, EndOffset: 8 },
+          { Type: "EMAIL", Score: 0.98, BeginOffset: 8, EndOffset: 24 },
+        ],
+      }));
+      const comprehend = new AwsComprehend({ region: "us-east-1" });
+      const { redactedText, entities } = await comprehend.redactPii(
+        "John Doejohn@example.com",
+      );
+      expect(redactedText).toBe("[NAME][EMAIL]");
+      expect(entities).toHaveLength(2);
     });
   });
 });
