@@ -74,6 +74,7 @@ a wrapped LLM endpoint actually receives:
 ```bash
 cd JS/edgechains/arakoodev
 npm install
+npm run build
 node ../examples/redact-pii-before-llm/demo-offline.cjs
 ```
 
