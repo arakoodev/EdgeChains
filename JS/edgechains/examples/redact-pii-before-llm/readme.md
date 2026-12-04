@@ -82,4 +82,5 @@ node ../examples/redact-pii-before-llm/demo-offline.cjs
 
 A short Loom walkthrough of this example (PII going in, redacted prompt
 reaching the LLM) accompanies the bounty submission for
-[issue #290](https://github.com/arakoodev/EdgeChains/issues/290).
+[issue #290](https://github.com/arakoodev/EdgeChains/issues/290):
+https://www.loom.com/share/e457825fce454f2aaaa15e1424aef257
