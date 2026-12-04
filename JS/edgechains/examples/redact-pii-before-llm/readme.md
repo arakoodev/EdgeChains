@@ -64,6 +64,19 @@ OpenAI API while redaction happens transparently.
    The server log shows the detected entities and the redacted prompt;
    the LLM only receives the redacted version.
 
+## Offline demo (no AWS / OpenAI keys needed)
+
+`demo-offline.cjs` runs the real module with a fake Comprehend client
+injected — the same pattern the unit tests use — and prints the prompt
+before redaction, the detected entities, the redacted prompt, and what
+a wrapped LLM endpoint actually receives:
+
+```bash
+cd JS/edgechains/arakoodev
+npm install
+node ../examples/redact-pii-before-llm/demo-offline.cjs
+```
+
 ## Video
 
 A short Loom walkthrough of this example (PII going in, redacted prompt
