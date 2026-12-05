@@ -1,0 +1,19 @@
+{
+    "name": "redact-pii-with-comprehend",
+    "version": "1.0.0",
+    "description": "Redact PII from prompts with Amazon Comprehend before they reach the LLM",
+    "type": "module",
+    "scripts": {
+        "build": "tsc",
+        "redact": "tsc && node ./dist/redact.js",
+        "start": "tsc && node ./dist/index.js"
+    },
+    "license": "ISC",
+    "dependencies": {
+        "@arakoodev/edgechains.js": "file:../../arakoodev"
+    },
+    "devDependencies": {
+        "@types/node": "^20.14.2",
+        "typescript": "^5.4.5"
+    }
+}
