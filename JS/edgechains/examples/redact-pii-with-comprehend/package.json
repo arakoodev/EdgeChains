@@ -1,0 +1,15 @@
+{
+    "name": "redact-pii-with-comprehend",
+    "version": "1.0.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "start": "tsc && node ./dist/index.js"
+    },
+    "dependencies": {
+        "@arakoodev/edgechains.js": "file:../../arakoodev"
+    },
+    "devDependencies": {
+        "typescript": "^5.0.2"
+    }
+}
