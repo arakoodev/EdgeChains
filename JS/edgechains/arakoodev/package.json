@@ -6,6 +6,7 @@
         "dist"
     ],
     "exports": {
+        "./ai/comprehend": "./dist/ai/src/lib/comprehend/index.js",
         "./ai": "./dist/ai/src/index.js",
         "./vector-db": "./dist/vector-db/src/index.js",
         "./document-loader": "./dist/document-loader/src/index.js",
@@ -58,7 +59,17 @@
     "keywords": [],
     "author": "",
     "license": "ISC",
+    "peerDependencies": {
+        "@aws-sdk/client-comprehend": "^3.600.0",
+        "rxjs": "^7.8.1"
+    },
+    "peerDependenciesMeta": {
+        "@aws-sdk/client-comprehend": { "optional": true },
+        "rxjs": { "optional": true }
+    },
     "devDependencies": {
+        "@aws-sdk/client-comprehend": "^3.600.0",
+        "rxjs": "^7.8.1",
         "@babel/preset-typescript": "^7.24.1",
         "@types/cors": "^2.8.17",
         "@types/jest": "^29.5.12",
