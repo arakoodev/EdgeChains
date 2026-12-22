@@ -1,0 +1,12 @@
+{
+    "name": "edgechains-comprehend-example",
+    "private": true,
+    "scripts": {
+        "start": "node demo.cjs"
+    },
+    "dependencies": {
+        "@arakoodev/edgechains.js": "file:../../arakoodev",
+        "@aws-sdk/client-comprehend": "^3.600.0",
+        "rxjs": "^7.8.1"
+    }
+}
