@@ -1,0 +1,14 @@
+{
+    "name": "redact-pii-chat",
+    "version": "1.0.0",
+    "description": "EdgeChains example: chainable Amazon Comprehend PII redaction before LLM prompts",
+    "scripts": {
+        "demo": "node demo.mjs",
+        "start": "tsx src/index.ts"
+    },
+    "dependencies": {
+        "@arakoodev/edgechains.js": "^0.1.23",
+        "@arakoodev/jsonnet": "^0.1.5",
+        "tsx": "^4.16.0"
+    }
+}
